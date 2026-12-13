@@ -28,6 +28,14 @@
 #define LLC_KP_HZ_PER_V 22000.f
 #define LLC_KI_HZ_PER_VS 8.0e6f
 
+/* 最多 8 台输出并联。并联时每台带 50 mV 满载下垂，均流母线再把电流差积分掉。
+ * 下垂让均流线断开时仍能粗分电流；积分把稳态偏差收到采样误差以内。 */
+#define LLC_SHARE_MAX_N 8
+#define LLC_DROOP_FULL_V 0.050f
+#define LLC_SHARE_KP_V_PER_A 0.00035f
+#define LLC_SHARE_KI_V_PER_AS 0.12f
+#define LLC_SHARE_TRIM_V 0.20f
+
 /* 电流互感器方向：感性关断时 sign * i 应为正。样机若方向反了，只改这个符号。 */
 #define LLC_ZVS_SIGN (1.f)
 #define LLC_ZVS_TRIP_A 1.0f

@@ -39,6 +39,7 @@ void llc_init(llc_ctx_t *ctx)
     ctx->i1_f = 0.f;
     ctx->i2_f = 0.f;
     ctx->bal_i = 0.f;
+    ctx->share_i = 0.f;
     ctx->leg_deg[0] = 180.f;
     ctx->leg_deg[1] = 180.f;
     ctx->en[0] = true;
@@ -138,10 +139,34 @@ static void llc_faults(llc_ctx_t *ctx, const llc_in_t *in)
     }
 }
 
+void llc_share_update(llc_ctx_t *ctx, float i_out_a, float i_share_a, int parallel, int n_share, float ts_s)
+{
+    float ts = (ts_s > 1.0e-7f) ? ts_s : (1.f / LLC_FR_HZ);
+    if (!parallel) {
+        ctx->v_ref = LLC_VOUT_REF_V;
+        ctx->share_i = 0.f;
+        return;
+    }
+    float i_rated = LLC_P_RATED_W / LLC_VOUT_REF_V;
+    float i_local = psu_clampf(i_out_a, 0.f, i_rated * 1.4f);
+    float droop = LLC_DROOP_FULL_V * (i_local / i_rated);
+    float trim = 0.f;
+    if (n_share >= 2 && n_share <= LLC_SHARE_MAX_N) {
+        float err = i_share_a - i_local;
+        ctx->share_i += LLC_SHARE_KI_V_PER_AS * err * ts;
+        ctx->share_i = psu_clampf(ctx->share_i, -LLC_SHARE_TRIM_V, LLC_SHARE_TRIM_V);
+        trim = psu_clampf(ctx->share_i + LLC_SHARE_KP_V_PER_A * err, -LLC_SHARE_TRIM_V, LLC_SHARE_TRIM_V);
+    } else {
+        ctx->share_i *= 0.98f;
+    }
+    ctx->v_ref = psu_clampf(LLC_VOUT_REF_V - droop + trim, 11.70f, 12.55f);
+}
+
 void llc_step(llc_ctx_t *ctx, const llc_in_t *in, llc_out_t *out)
 {
     float ts = (in->ts_s > 1.0e-7f) ? in->ts_s : (1.f / LLC_FR_HZ);
     ctx->t_state += ts;
+    llc_share_update(ctx, in->i_out_a, in->i_share_a, in->parallel ? 1 : 0, (int)in->n_share, ts);
     llc_faults(ctx, in);
 
     if (ctx->state == LLC_ST_HICCUP) {

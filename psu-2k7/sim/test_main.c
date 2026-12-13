@@ -919,7 +919,7 @@ static int test_llc(void)
         expect_true(ok, cases[c].name);
     }
 
-    printf("[LLC] 50%% 负载阶跃，0.5 A/us，外加 3300 uF\n");
+    printf("[LLC] 50%% 负载阶跃，2.5 A/us，外加 3300 uF\n");
     llc_sim_t sim;
     llc_sim_init(&sim, 5600e-6f + 3300e-6f, 0.7e-3f, 1.f);
     float i0 = 0.20f * (2700.f / 12.2f);
@@ -936,13 +936,13 @@ static int test_llc(void)
     int v_end_n = 0;
     int steps = (int)(0.006 / dt);
     for (int k = 0; k < steps; ++k) {
-        if (t > 0.002 && t < 0.002 + (double)((i1t - i0) / 0.5e6f)) {
+        if (t > 0.002 && t < 0.002 + (double)((i1t - i0) / 2.5e6f)) {
             if (!ramping) {
                 ramping = 1;
                 vmin = vterm;
                 vmax = vterm;
             }
-            i_load += (float)(dt * 0.5e6);
+            i_load += (float)(dt * 2.5e6);
             if (i_load > i1t) {
                 i_load = i1t;
             }
@@ -983,6 +983,123 @@ static int test_llc(void)
     float vend = (v_end_n > 0) ? (v_end_sum / (float)v_end_n) : 0.f;
     printf("  阶跃期间 %.2f .. %.2f V，恢复后 %.3f V\n", vmin, vmax, vend);
     expect_true(vmin > 11.59f && vmax < 12.81f && fabsf(vend - 12.2f) < 0.08f, "动态应留在 12.2 V ±5%");
+    return 0;
+}
+
+static float share_spread(const float *i, int n)
+{
+    float sum = 0.f;
+    for (int k = 0; k < n; ++k) {
+        sum += i[k];
+    }
+    float avg = sum / (float)n;
+    float worst = 0.f;
+    for (int k = 0; k < n; ++k) {
+        worst = psu_maxf(worst, fabsf(i[k] - avg) / avg);
+    }
+    return worst;
+}
+
+/* 每台内环把输出端电压收到均流给定，带宽用 80 us 表示。母线电容是各台 12000 uF 再加负载端 3300 uF。 */
+static int test_parallel(void)
+{
+    printf("[并联] 最多 %d 台，均流，负载斜率 2.5 A/us\n", LLC_SHARE_MAX_N);
+    const float i_rated = LLC_P_RATED_W / LLC_VOUT_REF_V;
+    const float gains[LLC_SHARE_MAX_N] = {0.98f, 1.02f, 0.97f, 1.03f, 1.00f, 0.99f, 1.01f, 0.985f};
+    const float rw[LLC_SHARE_MAX_N] = {0.10e-3f, 0.14e-3f, 0.18e-3f, 0.22e-3f,
+                                       0.12e-3f, 0.16e-3f, 0.11e-3f, 0.20e-3f};
+    struct {
+        const char *name;
+        int n;
+        int bus_ok;
+        float pu0;
+        float pu1;
+        float t_pre;
+        float t_after;
+        float share_lim;
+    } cases[] = {
+        {"8台 50% 稳态", 8, 1, 0.50f, 0.50f, 0.040f, 0.f, 0.05f},
+        {"8台 100% 稳态", 8, 1, 1.00f, 1.00f, 0.040f, 0.f, 0.05f},
+        {"8台 20→70% 2.5A/us", 8, 1, 0.20f, 0.70f, 0.025f, 0.020f, 0.05f},
+        {"2台 20→70% 2.5A/us", 2, 1, 0.20f, 0.70f, 0.025f, 0.020f, 0.05f},
+        {"7台在线 60%", 7, 1, 0.60f, 0.60f, 0.040f, 0.f, 0.05f},
+        {"8台均流线断开", 8, 0, 0.50f, 0.50f, 0.040f, 0.f, 0.25f},
+    };
+
+    for (unsigned c = 0; c < sizeof(cases) / sizeof(cases[0]); ++c) {
+        int n = cases[c].n;
+        llc_ctx_t ctx[LLC_SHARE_MAX_N];
+        float i_out[LLC_SHARE_MAX_N];
+        float i_acc[LLC_SHARE_MAX_N];
+        for (int u = 0; u < n; ++u) {
+            llc_init(&ctx[u]);
+            ctx[u].state = LLC_ST_RUN;
+            i_out[u] = cases[c].pu0 * i_rated;
+            i_acc[u] = 0.f;
+        }
+        float i_load = cases[c].pu0 * (float)n * i_rated;
+        float i_target = cases[c].pu1 * (float)n * i_rated;
+        float v = LLC_VOUT_REF_V - LLC_DROOP_FULL_V * cases[c].pu0;
+        const float dt = 5.0e-6f;
+        float t_ramp = fabsf(i_target - i_load) / 2.5e6f;
+        float t_end = cases[c].t_pre + t_ramp + cases[c].t_after;
+        float vmin = v;
+        float vmax = v;
+        int saw_step = (t_ramp < 1.0e-6f);
+        double v_acc = 0.0;
+        int v_n = 0;
+        int acc_n = 0;
+        for (float t = 0.f; t < t_end; t += dt) {
+            if (t >= cases[c].t_pre && i_load < i_target) {
+                saw_step = 1;
+                i_load += dt * 2.5e6f;
+                if (i_load > i_target) {
+                    i_load = i_target;
+                }
+            }
+            float sum_s = 0.f;
+            for (int u = 0; u < n; ++u) {
+                sum_s += i_out[u] * gains[u];
+            }
+            float i_avg = sum_s / (float)n;
+            float sum_i = 0.f;
+            int n_share = cases[c].bus_ok ? n : 1;
+            for (int u = 0; u < n; ++u) {
+                llc_share_update(&ctx[u], i_out[u] * gains[u], i_avg, 1, n_share, dt);
+                float i_goal = (ctx[u].v_ref - v) / rw[u];
+                i_goal = psu_clampf(i_goal, 0.f, 1.15f * i_rated);
+                i_out[u] += (i_goal - i_out[u]) * (dt / (dt + 80.0e-6f));
+                sum_i += i_out[u];
+            }
+            float cbus = (float)n * 12000.0e-6f + 3300.0e-6f;
+            v += (sum_i - i_load) * dt / cbus;
+            v = psu_clampf(v, 0.f, 16.f);
+            if (saw_step) {
+                vmin = psu_minf(vmin, v);
+                vmax = psu_maxf(vmax, v);
+            }
+            if (t > t_end - 0.002f) {
+                v_acc += v;
+                v_n += 1;
+                for (int u = 0; u < n; ++u) {
+                    i_acc[u] += i_out[u];
+                }
+                acc_n += 1;
+            }
+        }
+        float i_fin[LLC_SHARE_MAX_N];
+        for (int u = 0; u < n; ++u) {
+            i_fin[u] = (acc_n > 0) ? (i_acc[u] / (float)acc_n) : i_out[u];
+        }
+        float v_fin = (v_n > 0) ? (float)(v_acc / v_n) : v;
+        float spread = share_spread(i_fin, n);
+        float i_mean = i_target / (float)n;
+        float v_expect = LLC_VOUT_REF_V - LLC_DROOP_FULL_V * (i_mean / i_rated);
+        printf("  %-22s  V=%.3f V（下垂给定 %.3f）  %.2f..%.2f V  均流偏差 %.1f%%\n", cases[c].name, v_fin,
+               v_expect, vmin, vmax, spread * 100.f);
+        int ok = spread < cases[c].share_lim && vmin > 11.59f && vmax < 12.81f && fabsf(v_fin - v_expect) < 0.08f;
+        expect_true(ok, cases[c].name);
+    }
     return 0;
 }
 
@@ -1039,6 +1156,7 @@ int main(void)
     test_pfc_dynamic();
     test_pfc_startup_and_protect();
     test_llc();
+    test_parallel();
     test_loss_budget();
     if (g_fail == 0) {
         printf("全部通过\n");

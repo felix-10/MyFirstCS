@@ -26,8 +26,12 @@ typedef struct {
     float i1_a;         /* 相 1 副边平均电流 */
     float i2_a;
     float ir_turnoff_a; /* 正半周结束时的初级谐振电流，感性区应大于 0 */
+    float i_out_a;      /* 本台输出电流采样，并联均流用 */
+    float i_share_a;    /* 均流母线上的平均电流，含本台 */
     float ts_s;
     bool otp;
+    bool parallel; /* 装在并联机柜里时为真，使能下垂 */
+    uint8_t n_share; /* 均流母线上的在线台数，含本台。0 或 1 表示母线断开 */
 } llc_in_t;
 
 typedef struct {
@@ -69,6 +73,7 @@ typedef struct {
     float i1_f;
     float i2_f;
     float bal_i;
+    float share_i; /* 并联均流积分，单位 V */
     float leg_deg[2];
     float sr_delay_s;
     float sr_width_s;
@@ -89,5 +94,6 @@ typedef struct {
 void llc_init(llc_ctx_t *ctx);
 void llc_hot_start(llc_ctx_t *ctx, float p_out_w);
 void llc_clear_fault(llc_ctx_t *ctx);
+void llc_share_update(llc_ctx_t *ctx, float i_out_a, float i_share_a, int parallel, int n_share, float ts_s);
 void llc_step(llc_ctx_t *ctx, const llc_in_t *in, llc_out_t *out);
 void llc_get_status(const llc_ctx_t *ctx, llc_status_t *st);
